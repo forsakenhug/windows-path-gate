@@ -58,6 +58,41 @@ class GitTreeTests(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["issues"],
                          [{"path": "bad:dir", "reason": "invalid-character"}])
 
+    def test_sibling_case_collision_reports_both_spellings(self):
+        r = self.run_check(self.blobs("Candidate.mo", "candidate.mo", "unrelated.mo"))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(json.loads(r.stdout)["issues"], [
+            {"path": "Candidate.mo", "reason": "case-collision"},
+            {"path": "candidate.mo", "reason": "case-collision"},
+        ])
+
+    def test_distinct_children_still_collide_when_directories_differ_by_case(self):
+        first, second = self.blobs("first.txt"), self.blobs("second.txt")
+        root = self.tree((b"040000", b"tree", first.encode(), b"Source"),
+                         (b"040000", b"tree", second.encode(), b"source"))
+        r = self.run_check(root)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(json.loads(r.stdout)["issues"], [
+            {"path": "Source", "reason": "case-collision"},
+            {"path": "source", "reason": "case-collision"},
+        ])
+
+    def test_blob_and_tree_can_collide(self):
+        child = self.blobs("old.txt")
+        root = self.tree((b"100644", b"blob", self.blob, b"Readme"),
+                         (b"040000", b"tree", child.encode(), b"README"))
+        r = self.run_check(root)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual({entry["path"] for entry in json.loads(r.stdout)["issues"]},
+                         {"Readme", "README"})
+
+    def test_same_basename_in_different_directories_is_allowed(self):
+        root = self.tree((b"040000", b"tree", self.blobs("Name.so").encode(), b"src"),
+                         (b"040000", b"tree", self.blobs("name.so").encode(), b"test"))
+        r = self.run_check(root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
     def test_invalid_ref_distinct_from_clean(self):
         r = self.run_check("no-such-ref")
         self.assertEqual(r.returncode, 2)

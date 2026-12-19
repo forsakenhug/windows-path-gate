@@ -4,9 +4,12 @@ import json
 import re
 import subprocess
 import sys
+from collections import defaultdict
 
 INVALID = re.compile(r'[<>:"\\|?*\x00-\x1f]')
 DEVICES = re.compile(r"^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³])$", re.IGNORECASE)
+
+ASCII_CASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True).stdout
@@ -17,10 +20,12 @@ def audit(repo, ref):
         raise ValueError("Git did not return a tree ID")
     data = git(repo, "ls-tree", "-r", "-t", "-z", "--full-tree", "--name-only", tree)
     issues = []
+    siblings = defaultdict(list)
     for raw in filter(None, data.split(b"\x00")):
         path = raw.decode("utf-8", "surrogateescape")
         # Including tree entries reports an invalid directory once, not for each child.
-        name = path.rsplit("/", 1)[-1]
+        parent, _, name = path.rpartition("/")
+        siblings[(parent, name.translate(ASCII_CASE))].append(path)
         if INVALID.search(name):
             reason = "invalid-character"
         elif name.endswith((" ", ".")):
@@ -30,6 +35,10 @@ def audit(repo, ref):
         else:
             continue
         issues.append({"path": path, "reason": reason})
+    already_reported = {entry["path"] for entry in issues}
+    collisions = sorted(path for paths in siblings.values() if len(paths) > 1 for path in paths)
+    issues.extend({"path": path, "reason": "case-collision"}
+                  for path in collisions if path not in already_reported)
     return tree, issues
 
 def main():
